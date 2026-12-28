@@ -34,7 +34,7 @@ The Starter Kit is the asset `raac-toolkit-X.Y.Z.tar.gz` attached to every `tool
 
     ---
 
-    CI workflows: requirements validation on every PR, plus checking and updating the toolkit version.
+    CI workflows: requirements validation on every PR, plus checking and updating the toolkit version. `.gitlab/ci/` holds the requirements validation, the toolkit check and the toolkit update for GitLab CI.
 
 - :material-file-cog: **`.reqqignore`**
 
@@ -86,6 +86,11 @@ requirements/
   requirements-toolkit-check.yml   # toolkit version check
   requirements-toolkit-update.yml  # toolkit update
 
+.gitlab/ci/
+  requirements-validate.yml        # requirements validation, link check and ownership check in GitLab CI
+  requirements-toolkit-check.yml   # toolkit version check in a GitLab pipeline schedule
+  requirements-toolkit-update.yml  # toolkit update in a GitLab pipeline schedule
+
 LICENSES/
   Apache-2.0.txt               # text of the Apache-2.0 licence of the toolkit files
   NOTICE-reqQuest-Framework.txt  # NOTICE: the licence covers only the files in .reqq/toolkit.lock
@@ -125,6 +130,17 @@ python3 .reqq/validator/reqq_validate.py --all
 The examples (numbers `001`–`099`, tag `example`) have the prefix `REQQF` of the framework repository and a short title in the file name, and `config.example.yaml` declares `id_prefix: REQQF` and `short_title: true`, which is why step 6 passes. The prefix of your own repository equals its key from branch and issue names — rules in [`conventions.md`](framework/conventions.md), section 2.
 
 The validator needs the libraries from `.reqq/validator/requirements.txt` (step 3); the `requirements-validate.yml` workflow installs them itself. You install later versions with the `upgrade` command — details in [`.reqq/README.md`](https://github.com/reqquest/reqQuestFramework/blob/main/.reqq/README.md).
+
+On GitLab, set `toolkit.host: gitlab` in `config.yaml` and include the templates from the root `.gitlab-ci.yml`, after every other include:
+
+```yaml
+include:
+  - local: .gitlab/ci/requirements-validate.yml
+  - local: .gitlab/ci/requirements-toolkit-check.yml
+  - local: .gitlab/ci/requirements-toolkit-update.yml
+```
+
+`workflow:` rules for merge requests, schedules and protected branches are optional for the templates and recommended for the project: without them a push to a branch with an open merge request runs the project's own jobs twice. A project with no CI jobs of its own needs a job outside the `.pre` and `.post` stages. The toolkit check runs in a pipeline schedule with the description `reqq toolkit check`. The toolkit update needs a second schedule with the description `reqq toolkit update` and the CI/CD variable `TOOLKIT_UPDATE_TOKEN`. The full example, the schedules, the token and the project settings are in [`.reqq/README.md`](https://github.com/reqquest/reqQuestFramework/blob/main/.reqq/README.md), section "CI on GitLab".
 
 ## Instructions for AI agents
 

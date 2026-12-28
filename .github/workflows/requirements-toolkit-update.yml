@@ -13,9 +13,9 @@ name: requirements (toolkit update)
 # Mutation (issues/PRs) lives here in `gh` CLI, not in reqq_validate.py, matching
 # release.yml — the validator stays read-only and only grows a facts query
 # (`check --format json`).
-# GitHub-only: both jobs use `gh`/GitHub Actions constructs, so this workflow only ever
-# runs for a GitHub-hosted adopter. `toolkit.host` (github | gitlab) is declared in
-# config.yaml for a future adapter, but nothing here branches on it yet.
+# GitHub-only: both jobs use `gh`/GitHub Actions constructs, so they act only for
+# `toolkit.host: github` (REQQF-ADR-TOOLKIT-100 D9). With `toolkit.host: gitlab` the state
+# step switches them off; the GitLab counterpart is `.gitlab/ci/requirements-toolkit-update.yml`.
 #
 # Optional secret: TOOLKIT_UPDATE_TOKEN (fine-grained PAT / GitHub App installation token
 # with contents:write + pull-requests:write + workflows:write) — needed by the `pr` job
@@ -49,7 +49,8 @@ jobs:
           python-version: "3.x"
 
       - name: Install validator dependencies
-        run: python -m pip install -r .reqq/validator/requirements.txt
+        # A `pip.py` in the root of the project must not run in place of pip (Python 3.11 or later).
+        run: PYTHONSAFEPATH=1 python -m pip install -r .reqq/validator/requirements.txt
 
       - name: Resolve toolkit update state
         id: state
@@ -66,6 +67,13 @@ jobs:
           fi
           if jq -e '.error' "$CHECK_JSON" >/dev/null 2>&1; then
             echo "::notice::check --format json returned an error, nothing to act on: $(jq -r '.error.message' "$CHECK_JSON")"
+            echo "mode=off" >> "$GITHUB_OUTPUT"
+            echo "has_update=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          HOST=$(jq -r '.host' "$CHECK_JSON")
+          if [ "$HOST" != "github" ]; then
+            echo "::notice::toolkit.host is $HOST, not github — nothing to act on"
             echo "mode=off" >> "$GITHUB_OUTPUT"
             echo "has_update=false" >> "$GITHUB_OUTPUT"
             exit 0
@@ -113,9 +121,26 @@ jobs:
             echo
             echo "_Kept in sync by \`requirements-toolkit-update.yml\` — closes automatically once \`.reqq/toolkit.lock\` reaches ${{ steps.state.outputs.latest_version }}._"
           } > "$BODY_MD"
+          # The Issue Type Task, where the organisation has it (REST: `gh issue create` sets no type).
+          # GitHub drops a type the token may not set without an error, and refuses one the
+          # organisation lacks; either way the issue still opens, untyped, with a notice. A failed
+          # create may still have opened the issue (a dropped answer), so look before writing again.
           if [ -n "${{ steps.existing.outputs.number }}" ]; then
             gh issue edit "${{ steps.existing.outputs.number }}" --title "$TITLE" --body-file "$BODY_MD"
+          elif ISSUE_JSON=$(gh api "repos/$GITHUB_REPOSITORY/issues" -f title="$TITLE" -F body=@"$BODY_MD" \
+              -f 'labels[]=toolkit-update' -f type=Task); then
+            if [ "$(jq -r '.type.name // empty' <<<"$ISSUE_JSON")" != "Task" ]; then
+              echo "::notice::tracking issue #$(jq -r '.number' <<<"$ISSUE_JSON") opened without the Issue Type Task: the token cannot set it"
+            fi
+            # Labels are dropped by the same rule; the next run finds the issue only by its label.
+            if ! jq -e '.labels | any(.name == "toolkit-update")' <<<"$ISSUE_JSON" >/dev/null; then
+              echo "::notice::tracking issue #$(jq -r '.number' <<<"$ISSUE_JSON") opened without its label — adding toolkit-update"
+              gh issue edit "$(jq -r '.number' <<<"$ISSUE_JSON")" --add-label toolkit-update
+            fi
+          elif NUM=$(gh issue list --label toolkit-update --state open --json number -q '.[0].number // empty') && [ -n "$NUM" ]; then
+            echo "::notice::the typed create failed, but tracking issue #$NUM is open — not opening another"
           else
+            echo "::notice::the create with the Issue Type Task failed — opening the tracking issue untyped"
             gh issue create --title "$TITLE" --label toolkit-update --body-file "$BODY_MD"
           fi
 
@@ -154,7 +179,8 @@ jobs:
           python-version: "3.x"
 
       - name: Install validator dependencies
-        run: python -m pip install -r .reqq/validator/requirements.txt
+        # A `pip.py` in the root of the project must not run in place of pip (Python 3.11 or later).
+        run: PYTHONSAFEPATH=1 python -m pip install -r .reqq/validator/requirements.txt
 
       - name: Resolve toolkit update state
         id: state
@@ -171,6 +197,13 @@ jobs:
           fi
           if jq -e '.error' "$CHECK_JSON" >/dev/null 2>&1; then
             echo "::notice::check --format json returned an error, nothing to act on: $(jq -r '.error.message' "$CHECK_JSON")"
+            echo "mode=off" >> "$GITHUB_OUTPUT"
+            echo "has_update=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          HOST=$(jq -r '.host' "$CHECK_JSON")
+          if [ "$HOST" != "github" ]; then
+            echo "::notice::toolkit.host is $HOST, not github — nothing to act on"
             echo "mode=off" >> "$GITHUB_OUTPUT"
             echo "has_update=false" >> "$GITHUB_OUTPUT"
             exit 0
@@ -241,7 +274,26 @@ jobs:
 
       - name: Commit and push
         if: steps.state.outputs.mode == 'pr' && steps.state.outputs.has_update == 'true' && steps.branch.outputs.safe == 'true' && steps.upgrade.outputs.already_up_to_date == 'false'
+        shell: bash   # adds pipefail: a failed `git ls-files` must not read as nothing ignored
         run: |
+          # `git add -A` skips what .gitignore matches: a toolkit file there would be missing
+          # from the PR. The lock names the toolkit files; the upgrade report adds the ones a
+          # partial upgrade installed without writing the lock. A file the release no longer
+          # ships and the adopter keeps (REMOVE_KEPT, LOCAL_ONLY) counts only when the lock
+          # names it: `check` would report it as removed in every clone. `-I` keeps the
+          # project's modules out.
+          IGNORED=$(git ls-files -z --others --ignored --exclude-standard | python3 -I -c '
+          import json, sys
+          lock, report = (json.load(open(path)) for path in (".reqq/toolkit.lock", sys.argv[1]))
+          shipped = (f["path"] for f in report["files"] if f["action"] not in ("REMOVE_KEPT", "LOCAL_ONLY"))
+          toolkit = {".reqq/toolkit.lock", *lock.get("files", {}), *shipped}
+          print(*sorted(toolkit & set(sys.stdin.read().split("\0"))), sep="\n")
+          ' "$RUNNER_TEMP/toolkit-upgrade.json")
+          if [ -n "$IGNORED" ]; then
+            echo "::error::.gitignore excludes toolkit files; stop ignoring them and re-run"
+            echo "$IGNORED"
+            exit 1
+          fi
           if [ -n "$(git status --porcelain)" ]; then
             git add -A
             git commit -m "chore(toolkit): upgrade to v${{ steps.state.outputs.latest_version }}"
@@ -262,7 +314,8 @@ jobs:
           BODY_MD: ${{ runner.temp }}/toolkit-pr-body.md
           PRISTINE_VALIDATOR: ${{ runner.temp }}/pristine_validator
         run: |
-          python3 - <<'PY'
+          # The project's modules stay out; -I would also hide a PyYAML in the user site.
+          PYTHONSAFEPATH=1 python3 - <<'PY'
           import json, os, sys
 
           # Import the pre-upgrade copy saved by the previous step, never the working tree's

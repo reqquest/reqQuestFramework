@@ -1,0 +1,76 @@
+# Requirements validation and rule V6 (code owners on the host) for GitLab CI.
+#
+# Include this file from the root .gitlab-ci.yml, after every other include:
+#   include:
+#     - local: .gitlab/ci/requirements-validate.yml
+# The jobs' own rules create merge request pipelines; `workflow:` rules in the root file for merge
+# requests, schedules and protected branches are recommended, so that a push to a branch with an
+# open merge request creates no second, branch pipeline for the project's own jobs. A project with
+# no job of its own needs a job outside `.pre` and `.post` that runs in every admitted pipeline:
+# GitLab runs no pipeline that holds only `.pre` and `.post` jobs. Setup: section "CI on GitLab" of
+# https://github.com/reqquest/reqQuestFramework/blob/main/.reqq/README.md
+#
+# The jobs set no global keyword, inherit no `default:` or `variables:` and download no
+# artifacts. They run in the first stage, so their failure stops the jobs of later stages,
+# as a failed job of any earlier stage does; jobs with `needs:` do not wait.
+
+requirements-validate:
+  stage: .pre
+  image: python:3
+  inherit:
+    default: false
+    variables: false
+  dependencies: []
+  variables:
+    GIT_DEPTH: "0"
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true"
+  script:
+    # Both jobs check the result of the merge. A merged results or merge train pipeline checks
+    # out the merge already; a detached merge request pipeline builds it itself, before the
+    # libraries are installed, and fails on a conflict. It fetches the target branch of the
+    # target project through the remote the runner cloned from, which keeps the runner's
+    # clone_url and authentication, and merges the source into it, as GitLab does. It exports
+    # REQQ_MERGE_RESULT, so that the V6 summary names the merge it checked, and first clears a
+    # value set from outside. A project variable GIT_DEPTH overrides the job's own and leaves a
+    # shallow clone, which shares no history with the target: the step first deepens the source
+    # commit alone, not every branch the runner's refspec names.
+    - &merge-target |
+      unset REQQ_MERGE_RESULT
+      if [ "$CI_MERGE_REQUEST_EVENT_TYPE" = "detached" ]; then
+        origin=$(git remote get-url origin)
+        source=$(git rev-parse HEAD)
+        if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+          git fetch -q --unshallow --no-tags origin "$source"
+        fi
+        git fetch "${origin%/"$CI_PROJECT_PATH".git}/$CI_MERGE_REQUEST_PROJECT_PATH.git" "refs/heads/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+        git checkout -q FETCH_HEAD
+        git -c user.name=reqq-ci -c user.email=reqq-ci@localhost merge --no-edit "$source"
+        export REQQ_MERGE_RESULT=true
+      fi
+    - python3 -m pip install -r .reqq/validator/requirements.txt
+    - python3 .reqq/validator/reqq_validate.py --all
+
+requirements-owners-host:
+  stage: .pre
+  image: python:3
+  inherit:
+    default: false
+    variables: false
+  dependencies: []
+  variables:
+    GIT_DEPTH: "0"
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true"
+  # A V6 warning (exit 4) shows the job passed with warnings: what V6 could not prove never
+  # passes silently.
+  allow_failure:
+    exit_codes: [4]
+  script:
+    # Rule V6 runs at ownership.mode enforce only; below it no request is made and no token is
+    # needed. OWNERS_VERIFY_TOKEN comes from the project's CI/CD variables.
+    - *merge-target
+    - python3 -m pip install -r .reqq/validator/requirements.txt
+    - python3 .reqq/validator/reqq_validate.py --check owners-host --exit-on-warnings

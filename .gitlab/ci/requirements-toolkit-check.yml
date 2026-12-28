@@ -1,0 +1,31 @@
+# Toolkit version and drift check for GitLab CI, the counterpart of the GitHub workflow
+# requirements-toolkit-check.yml.
+#
+# Include this file from the root .gitlab-ci.yml, after every other include:
+#   include:
+#     - local: .gitlab/ci/requirements-toolkit-check.yml
+# The job runs only in a pipeline schedule whose description is `reqq toolkit check`, so a new
+# toolkit release never turns a merge request or a push red. The description needs no pipeline
+# variable, which a project may forbid. Local drift against
+# .reqq/toolkit.lock fails the job (exit code 2); an available update is a `::warning::` line in
+# the job log; `toolkit.update_check: off` in config.yaml skips the check, not the installation
+# of the libraries before it, so deactivate the schedule to stop the job. An optional masked and
+# protected CI/CD variable GITHUB_TOKEN raises the rate limit of the public release API. Setup:
+# section "CI on GitLab" of
+# https://github.com/reqquest/reqQuestFramework/blob/main/.reqq/README.md
+#
+# The job sets no global keyword, inherits no `default:` or `variables:` and downloads no
+# artifacts.
+
+requirements-toolkit-check:
+  stage: .pre
+  image: python:3
+  inherit:
+    default: false
+    variables: false
+  dependencies: []
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $CI_PIPELINE_SCHEDULE_DESCRIPTION == "reqq toolkit check"
+  script:
+    - python3 -m pip install -r .reqq/validator/requirements.txt
+    - python3 .reqq/validator/reqq_validate.py check --ci

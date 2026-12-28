@@ -17,10 +17,14 @@ version: "0.1"
 roles:
   role-business-owner:
     title: "Business Owner"
-    handle: "@alice.smith"
+    handle:
+      - "@alice.smith"
+      - "@carol"
+      - "@dave"
     responsible_for:
       - "business"
-    # GitLab renders this as section [Business Owner][2]; GitHub ignores it with a warning.
+    # GitLab renders this as section [role-business-owner][2]; GitHub ignores it with a warning.
+    # More user handles than approvals: GitLab does not count the merge request's author.
     min_approvals: 2
 
   role-tech-lead:

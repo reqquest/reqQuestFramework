@@ -177,7 +177,7 @@ Implementation of the "Quality Criteria" practice as machine enforcement, not a 
 - **folder layout** — with `enforce_layout` enabled (section 2) the validator reports the errors `layout.path` (a file outside the expected folder), `layout.category` (`category` inconsistent with the ID or the folder) and `layout.nfr-code` (an NFR folder with several codes, or a code in several folders),
 - **OpenAPI fragments** — a `yaml openapi` block in the content of a requirement is checked separately: `openapi.yaml`, `openapi.root`, `openapi.id` and `openapi.schema`, as warnings by default (section 9),
 - **exclusions from validation through `.reqqignore`** — a file in a format analogous to `.gitignore` (one glob per line), in the root directory of the repository, honoured by the validator regardless of which specific implementation you replace it with. A portable equivalent of `exclude_globs` from `.reqq/validator/config.yaml` — the same file works regardless of the tool the repository actually uses to manage requirements,
-- **internal link integrity check** — a deterministic script that checks that every relative Markdown link (`[...](*.md)`, with an optional anchor) resolves to an existing file in the repository (root-relative links, `/x.md`, are skipped — their base is set by the renderer; links with a title, in angle brackets `<...>` and reference-style `[...][ref]` links are not checked — use the plain form `[...](path.md)`); run locally and as a CI step, with the same mechanism as the other checks in this section — in this repo: the `links` check of the entry point `.reqq/validator/reqq_validate.py` (the pre-commit hook and the `requirements-validate.yml` workflow; the same check runs on its own as `.reqq/validator/reqq_check_links.py`; scanned folders: `link_check_paths` in `.reqq/validator/config.yaml`, by default `requirements/`, an empty list disables the check). This applies especially to documentation published as a site (a static generator, a wiki), where a dead link gives no immediate error signal the way `git mv` or deleting a file does.
+- **internal link integrity check** — a deterministic script that checks that every relative Markdown link (`[...](*.md)`, with an optional anchor) resolves to an existing file in the repository (root-relative links, `/x.md`, are skipped — their base is set by the renderer; links with a title, in angle brackets `<...>` and reference-style `[...][ref]` links are not checked — use the plain form `[...](path.md)`); run locally and as a CI step, with the same mechanism as the other checks in this section — in this repo: the `links` check of the entry point `.reqq/validator/reqq_validate.py` (the pre-commit hook, and the `requirements-validate.yml` workflow on GitHub or the `.gitlab/ci/requirements-validate.yml` template on GitLab; the same check runs on its own as `.reqq/validator/reqq_check_links.py`; scanned folders: `link_check_paths` in `.reqq/validator/config.yaml`, by default `requirements/`, an empty list disables the check). This applies especially to documentation published as a site (a static generator, a wiki), where a dead link gives no immediate error signal the way `git mv` or deleting a file does.
 
 None of the above is specific to software development — they all work the same way on a repository that contains not a single line of production code.
 
@@ -225,7 +225,7 @@ The catalog is used by:
 
 - the `owner` field in a requirement — from the `catalog` level it is a role key (section 1);
 - `requirements/00-context/stakeholders.md` — the last column of the table ("Role") gives the roles the stakeholder performs;
-- the block in `.github/CODEOWNERS` — from the `generate` level it is built from `handle` and `responsible_for`.
+- the CODEOWNERS block (`.github/CODEOWNERS` on GitHub, the root `CODEOWNERS` on GitLab) — from the `generate` level it is built from `handle` and `responsible_for`.
 
 The toolkit delivers the example `roles.example.yaml`, and you create `roles.yaml` as a copy of it with your own roles and `handle`. A small team can have one role with a list of accounts in `handle` and `responsible_for: ["*"]`.
 
@@ -241,11 +241,12 @@ The toolkit delivers the example `roles.example.yaml`, and you create `roles.yam
 
 A missing `ownership` key does not mean "disabled": an opt-out is recorded explicitly as `off`, so that deleting the file does not silently disable governance.
 
-**Conditions for `enforce`.** Today only on GitHub; `enforce` with `toolkit.host: gitlab` ends with a configuration error.
+**Conditions for `enforce`.**
 
-- At least two people meet the host's code owner threshold (GitHub: write, GitLab: Developer), because the host does not count the approval of the PR's author. The adopter checks the number of people, not the toolkit.
-- Every branch that receives changes requires code owner approval, in branch protection or in a ruleset. A PR to a branch without this requirement ends with an error.
-- CI has a token that reads the branch settings. `GITHUB_TOKEN` reads rulesets, but not classic branch protection; with the latter the adopter stores as the secret `OWNERS_VERIFY_TOKEN` a token with the permissions Administration: read and Contents: read.
+- At least two people meet the host's code owner threshold (GitHub: write, GitLab: Developer, or on GitLab Ultimate a custom role that grants the permission to approve merge requests), because the host does not count the approval of the PR's author. The adopter checks the number of people, not the toolkit.
+- Every branch that receives changes requires code owner approval: on GitHub in branch protection or in a ruleset, on GitLab (Premium or Ultimate) on the protected branch rule that matches it. On GitLab that rule also allows no direct push, because whoever may push skips the approval. A PR to a branch without this requirement ends with an error.
+- CI has a token that reads the branch settings. On GitHub `GITHUB_TOKEN` reads rulesets, but not classic branch protection; with the latter the adopter stores as the secret `OWNERS_VERIFY_TOKEN` a token with the permissions Administration: read and Contents: read. On GitLab `OWNERS_VERIFY_TOKEN` is required: a masked CI/CD variable that is not Protected, so that it reaches merge request pipelines, holding a project access token with the Reporter role and `read_api` or a group access token of the project's group. `CI_JOB_TOKEN` reads neither the branch rules nor the members. The job code of every pipeline of the project can read the variable, including a pipeline run in the project for a merge request from a fork, which uses the fork's CI configuration: such a pipeline runs only after the change is reviewed.
+- On GitLab the project's CI configuration is the root `.gitlab-ci.yml`, which the CODEOWNERS block protects. It includes the template `.gitlab/ci/requirements-validate.yml` last, after every other included file.
 
 When the toolkit cannot determine whether the host enforces the requirement, it reports a warning, never a silent success. A declared `enforce` on a host that does not enforce it ends with an error, not a silent downgrade of the level. The framework does not assign host permission levels to roles: `enforce` checks only the threshold from which the host recognises a code owner.
 
@@ -267,6 +268,30 @@ When the toolkit cannot determine whether the host enforces the requirement, it 
 ```
 
 The `governance self-protection` section protects the files whose editing would disable governance. Its owners are all the `handle` values from the catalog, regardless of `responsible_for`.
+
+**CODEOWNERS block on GitLab.** With `toolkit.host: gitlab`, `generate` appends the block at the end of the root `CODEOWNERS`, the file GitLab reads first, in section syntax. Every role is a required section named by its key: `[role-x]`, or `[role-x][N]` when the role sets `min_approvals` (at most 100). The block is the same at `generate` and `enforce`. A directory ends with `/`, because on GitLab a trailing `/**` matches one level only. The `[governance-self-protection]` section also protects `/.gitlab-ci.yml`, which holds the `include` of the CI templates. For the same catalog:
+
+```text
+# reqq:begin - generated from requirements/00-context/roles.yaml by .reqq/validator/reqq_owners.py, do not edit
+# requirements: responsible_for in roles.yaml
+[role-product-owner]
+/requirements/business/ @example-org/product-owners
+/requirements/policies/ @example-org/product-owners
+[role-architect]
+/requirements/adrs/ @example-org/architects
+[governance-self-protection]
+/.reqq/ @example-org/product-owners @example-org/architects
+/CODEOWNERS @example-org/product-owners @example-org/architects
+/.gitlab/ci/requirements-*.yml @example-org/product-owners @example-org/architects
+/.gitlab-ci.yml @example-org/product-owners @example-org/architects
+/requirements/00-context/roles.yaml @example-org/product-owners @example-org/architects
+/.reqqignore @example-org/product-owners @example-org/architects
+# reqq:end
+```
+
+`generate` refuses when `docs/CODEOWNERS` or `.gitlab/CODEOWNERS` exists and the root `CODEOWNERS` does not, because GitLab would then ignore the existing file; move it to the root first. It also refuses when a hand-written section outside the block has the name of a generated one, ignoring case, because GitLab would combine the two, and when a rule stands below the block before any section header, because GitLab counts it in the block's last section; put such a rule in a hand-written section before the block. A role whose `min_approvals` is at least 2 and equals or exceeds its number of user handles, and that has no group handle, gets a warning: while author approval is off, GitLab does not count the merge request's author, and it reads a section that cannot collect its approvals as approved. A group handle helps only when the group has more members who can approve than `min_approvals`.
+
+On both hosts `generate` and `--check` end with code `3` when the CODEOWNERS file, or a directory on its path, is a symbolic link, on disk or in the git index: the host reads the committed link, not its target, so replace it with a regular file. The same holds for a directory on its path that is a submodule in the git index: the host does not read files inside it. They also end with code `3` when the file exists only under another letter case, e.g. `.github/codeowners`: the host looks for the exact name, so rename it. `generate` also ends with code `3` after a sparse checkout that left a CODEOWNERS file out of the working tree while git still tracks it: the host's own file, which a new one would replace, or, when the host's own file exists nowhere, a file that the host reads only in its absence. Check the file out first. `generate` also ends with code `3` when git still tracks the host's file under another letter case after a rename that was not staged: stage the rename. A symbolic link or a submodule never counts as such a fallback file, because the host does not read it; for a file git tracks, its mode in the git index decides, also when git checked a symbolic link out as a plain file (`core.symlinks=false`).
 
 **IREB mapping.**
 

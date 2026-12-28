@@ -265,6 +265,7 @@ _FALLBACK_TOOLKIT_BOUNDARY_GLOBS = [
     ".reqq/validator/requirements.txt",
     ".reqq/hooks/**/*",
     ".github/workflows/requirements-*.yml",
+    ".gitlab/ci/requirements-*.yml",
     "requirements/README.md",
     "requirements/AGENTS.md",
     "requirements/CLAUDE.md",

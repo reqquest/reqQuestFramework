@@ -9,6 +9,131 @@ Toolkit releases are tagged `toolkit-vX.Y.Z`. The tarball boundary is defined by
 [`toolkit-manifest.json`](https://github.com/reqquest/reqQuestFramework/blob/main/toolkit-manifest.json).
 The upgrade notes of a release, such as the migration steps of a MAJOR version, are part of its section.
 
+## [toolkit-v2.1.0]
+
+GitLab support: ownership governance at the `generate` and `enforce` levels, and GitLab CI
+templates for the requirements validation, the toolkit check and the toolkit update. Adopters
+on GitHub need to change nothing.
+
+### GitLab CI templates
+
+Set `toolkit.host: gitlab` in `.reqq/validator/config.yaml` and include the three templates from the root
+`.gitlab-ci.yml`, after every other include. Protect every other local included file with a
+hand-written CODEOWNERS section and pin every external include to an immutable revision: an
+included file can change a job of the templates, and neither the generated block nor V6 covers
+it. A `workflow:` that admits merge requests,
+schedules and protected branches is optional for the templates and recommended for the project,
+because without one a push to a branch with an open merge request also runs a branch pipeline; a
+project with its own `workflow:` keeps its rules and adds these three. The root file needs a job
+outside the `.pre` and `.post` stages, such as the example's `pipeline-anchor`: GitLab runs no
+pipeline that holds only `.pre` and `.post` jobs. A project needs no such job only when one of its own jobs in another stage
+runs in every merge request pipeline, every pipeline of a protected branch and every scheduled
+pipeline. The full example, the schedules, the tokens and the
+project settings are in
+[`.reqq/README.md`](https://github.com/reqquest/reqQuestFramework/blob/main/.reqq/README.md),
+section "CI on GitLab".
+
+- **`.gitlab/ci/requirements-validate.yml`** runs two jobs in merge request pipelines and on
+  pushes to protected branches: `requirements-validate` (`reqq_validate.py --all`) and
+  `requirements-owners-host` (rule V6). On a merge request both check the result of the merge.
+  Turn **Pipelines must succeed** on and **Skipped pipelines are considered successful** off in
+  the merge checks; otherwise a failed or skipped pipeline does not stop the merge.
+- **`.gitlab/ci/requirements-toolkit-check.yml`** runs `check --ci` in a pipeline schedule with
+  the description `reqq toolkit check` (GitLab 17.8 or later). Set `toolkit.update_check` to
+  `notify` or `pr`: without the key it is `off`, and the job passes without checking anything.
+- **`.gitlab/ci/requirements-toolkit-update.yml`** runs in a second schedule with the
+  description `reqq toolkit update`, on a protected branch. With `toolkit.update_check: notify`
+  it keeps a tracking issue, with `pr` an upgrade merge request. It needs the CI/CD variable
+  `TOOLKIT_UPDATE_TOKEN`: a project access token with the Developer role and the scope `api`,
+  **Protected** and **Masked**, with the environment scope `reqq-toolkit-update`. GitLab.com
+  offers project access tokens only on Premium and Ultimate. The jobs end with code `3` when
+  `CI_API_V4_URL` is not an `https://` URL with a host and a valid port (plain `http://` is
+  accepted only for `127.0.0.1` and `::1`). In the issue and merge request
+  descriptions, a changelog line that starts with `/` is indented by one space, so GitLab never
+  runs it as a quick action.
+- **Both schedules also run the project's own jobs** whose rules match a pipeline of the target
+  branch, e.g. a deployment gated on `$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH`. Exclude both
+  schedules from such jobs as `.reqq/README.md` shows under "Toolkit check".
+
+### Ownership governance on GitLab
+
+- **`generate`** writes the block to the root `CODEOWNERS`, in section syntax: a required
+  section `[role-x]` per role, `[role-x][N]` with `min_approvals`, and the section
+  `[governance-self-protection]`. GitLab reads Code Owners only on Premium and Ultimate; on Free
+  and CE choose `catalog`. GitLab does not count the author of a merge request while author
+  approval is off, so the sole owner of a role merges their own merge request without any
+  approval: a role that needs a second person needs more owners who can approve than
+  `min_approvals`. A role without a group handle whose `min_approvals` is 2 or more and not below
+  the number of its user handles gives a warning.
+- **`enforce`** checks in CI (rule V6) that the host requires the approval. It needs:
+  - GitLab Premium or Ultimate: on Free and CE V6 ends with an error;
+  - "Code Owner approval" on a protected branch rule that matches every branch receiving
+    changes, and "Allowed to push and merge" set to No one on every rule that matches it:
+    whoever may push skips the approval, and V6 only warns about such a rule;
+  - at least two people who can approve as code owners, and the same for every user `handle`:
+    the Developer role or higher, also inherited from a group, or, on Ultimate, a custom role
+    that grants the permission to approve merge requests, given on the direct project
+    membership;
+  - for every group `handle`: the project's group or an ancestor, or a group shared with the
+    project as Developer or higher, with an active direct member who can approve. A group
+    shared, again as Developer or higher, with the project's group or an ancestor counts from
+    GitLab 18.6 on (on an older
+    instance, share it with the project itself), and V6 does not read such a share, so it gives
+    a warning;
+  - the CI/CD variable `OWNERS_VERIFY_TOKEN`, **Masked** and **not Protected**, so that it
+    reaches merge request pipelines: a project access token, or a group access token of the
+    project's group, either with the Reporter role and the scope `read_api`. The job code of every pipeline
+    of the project can read it; where forks are not trusted, turn off fork pipelines in the
+    parent project. A merge request from a fork then runs its pipeline in the fork, without the
+    token, so V6 there ends with code `3` and, with **Pipelines must succeed**, the merge
+    request cannot be merged;
+  - the project's CI configuration in the root `.gitlab-ci.yml`, which the block protects.
+- **V6 warnings are visible.** The `requirements-owners-host` job runs with
+  `--exit-on-warnings` and `allow_failure: exit_codes: [4]`, so a warning (for example a token
+  that cannot read the protected branches, or a rule that lets someone push past the approval)
+  shows the job as passed with warnings on the merge request, and the pipeline still succeeds.
+- **V6 stops with a configuration error** (exit code `3`) before any request when
+  `OWNERS_VERIFY_TOKEN` contains whitespace, when `CI_API_V4_URL` is not an `https://` URL with a
+  host and a valid port (plain `http://` is accepted only for `127.0.0.1` and `::1`), or when the runner CA (`CI_SERVER_TLS_CA_FILE`) cannot be loaded.
+
+The full list of conditions is in
+[`.reqq/README.md`](https://github.com/reqquest/reqQuestFramework/blob/main/.reqq/README.md),
+section "Ownership governance", step 6, and in
+[`docs/framework/conventions.md`](https://github.com/reqquest/reqQuestFramework/blob/main/docs/framework/conventions.md),
+section "Ownership governance".
+
+### On both hosts
+
+- **`reqq_validate.py --exit-on-warnings`**: a run with warnings and no errors ends with exit
+  code `4`. Without the flag the exit codes stay `0`, `2` and `3`.
+- **The warning of a schema `min_toolkit_version`** in a repository without
+  `.reqq/toolkit.lock` is a record of the report, `toolkit.not-adopted` (text report, GitHub
+  annotation, JSON `warnings`), no longer a line on stderr before the report.
+- **The CODEOWNERS file lookup is stricter.** `generate` and `--check` end with code `3`, and
+  write nothing, when the CODEOWNERS file or a directory on its path is a symbolic link or a
+  submodule, when the file exists only under another letter case, or when git refuses the
+  repository (for example dubious ownership in a CI container). `generate` also ends with code
+  `3` when a sparse checkout left a tracked CODEOWNERS file out of the working tree. The
+  generated block does not change.
+
+### On GitHub
+
+- **Nothing to do.** `toolkit.host` defaults to `github`.
+- **`.gitlab/ci/requirements-*.yml` arrive with the upgrade.** GitHub never reads them; leave
+  them in place, because they are part of the package and a deleted one is drift for `check`
+  (exit code `2`).
+- **V6 never follows a redirect** of the GitHub API: it counts as an unreadable answer, and V6
+  warns when the other answers cannot confirm the code owner review requirement.
+- **`adopt`, `check` and `upgrade` send `GITHUB_TOKEN` with the first request only**, not
+  along redirects. A token with a trailing newline now works.
+- **The tracking issue of the toolkit update** is opened with the Issue Type `Task`. When the
+  organisation lacks the type or the token cannot set it, the issue still opens, untyped, and
+  the log says so.
+- **The toolkit update stops when `.gitignore` excludes a toolkit file** and names the file.
+  Before, with `toolkit.update_check: pr`, it opened a pull request without that file.
+- **`upgrade` from a private `--source`** downloads the release asset through its API address,
+  which accepts the token.
+
 ## [toolkit-v2.0.0]
 
 The first release of the 2.x line: a new validator, new checks, ownership governance and a

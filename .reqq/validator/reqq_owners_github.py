@@ -23,6 +23,8 @@ import urllib.error
 import urllib.request
 from typing import Any, NamedTuple
 
+import reqq_http as H
+
 API_VERSION = "2026-03-10"
 ENFORCED, NOT_ENFORCED, UNKNOWN = "enforced", "not_enforced", "unknown"
 
@@ -40,19 +42,33 @@ def _json(data: bytes) -> Any:
         return None
 
 
+def _error_body(e: urllib.error.HTTPError) -> Any:
+    """The JSON body of an HTTP error answer; None when it is cut off or broken."""
+    try:
+        return _json(e.read())
+    except (OSError, http.client.HTTPException):
+        return None
+    finally:
+        e.close()
+
+
+# The opener of the GitHub API client of rule V6: it never follows a redirect.
+OPENER = urllib.request.build_opener(H.NoRedirect)
+
+
 def api_get(api_url: str, token: str, path: str) -> Response:
-    """GET <api_url>/<path>; HTTP errors are answers too, a failed connection or a broken
-    HTTP answer is status 0."""
+    """GET <api_url>/<path>; HTTP errors and redirects are answers too, a failed connection
+    or a broken HTTP answer is status 0."""
     request = urllib.request.Request(f"{api_url}/{path}", headers={
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": API_VERSION,
         "Authorization": f"Bearer {token}",
     })
     try:
-        with urllib.request.urlopen(request, timeout=30) as r:
+        with OPENER.open(request, timeout=30) as r:
             return Response(r.status, _json(r.read()))
     except urllib.error.HTTPError as e:
-        return Response(e.code, _json(e.read()))
+        return Response(e.code, _error_body(e))
     except (OSError, http.client.HTTPException):
         return Response(0, None)
 

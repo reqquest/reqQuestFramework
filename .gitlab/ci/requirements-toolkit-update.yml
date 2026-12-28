@@ -1,0 +1,175 @@
+# Toolkit update for GitLab CI, the counterpart of the GitHub workflow
+# requirements-toolkit-update.yml.
+#
+# Include this file from the root .gitlab-ci.yml, after every other include:
+#   include:
+#     - local: .gitlab/ci/requirements-toolkit-update.yml
+# The jobs run only in a pipeline schedule whose description is `reqq toolkit update`, on a
+# protected branch, owned by a user who may merge into that branch. `toolkit.update_check` in
+# config.yaml picks the job that acts:
+#   notify — open or update a tracking issue, close it once .reqq/toolkit.lock catches up
+#   pr     — run `upgrade` and open or update a merge request from toolkit-update/X.Y.Z
+# A job acts when `toolkit.host` is `gitlab` and `toolkit.update_check` names its level; otherwise
+# it passes without doing anything. An acting job needs the CI/CD variable TOOLKIT_UPDATE_TOKEN on
+# every run, also when there is no update (REQQF-ADR-TOOLKIT-100 D9): a project access token with
+# the Developer role and scope `api`; Protected, masked, environment scope `reqq-toolkit-update`.
+# Setup: section "CI on GitLab" of
+# https://github.com/reqquest/reqQuestFramework/blob/main/.reqq/README.md
+#
+# The jobs set no global keyword, inherit no `default:` or `variables:` and download no
+# artifacts.
+
+requirements-toolkit-update-notify:
+  stage: .pre
+  image: python:3
+  inherit:
+    default: false
+    variables: false
+  dependencies: []
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $CI_PIPELINE_SCHEDULE_DESCRIPTION == "reqq toolkit update" && $CI_COMMIT_BRANCH
+  environment:
+    name: reqq-toolkit-update
+    action: prepare
+  resource_group: reqq-toolkit-update
+  allow_failure:
+    exit_codes: [75]
+  script:
+    # A `pip.py` in the root of the project must not run in place of pip (Python 3.11 or later).
+    - PYTHONSAFEPATH=1 python3 -m pip install -r .reqq/validator/requirements.txt
+    - &fresh |
+      # A delayed or retried run must not act on an old checkout. A push to the target starts no
+      # scheduled pipeline, so the skip warns (exit 75, allowed to fail) instead of passing.
+      tip=$(git ls-remote --heads origin "refs/heads/$CI_COMMIT_BRANCH" | cut -f1)
+      if [ "$tip" != "$(git rev-parse HEAD)" ]; then
+        echo "$CI_COMMIT_BRANCH moved since this pipeline started — skipping; run the schedule again (Build → Pipeline schedules → Run)"
+        exit 75
+      fi
+    - |
+      out=$(mktemp -d)
+      rc=0
+      python3 .reqq/validator/reqq_validate.py check --format json > "$out/check.json" || rc=$?
+      cat "$out/check.json"
+      python3 .reqq/validator/reqq_toolkit_gitlab.py issue "$out/check.json" --check-exit "$rc"
+
+requirements-toolkit-update-pr:
+  stage: .pre
+  image: python:3
+  inherit:
+    default: false
+    variables: false
+  dependencies: []
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $CI_PIPELINE_SCHEDULE_DESCRIPTION == "reqq toolkit update" && $CI_COMMIT_BRANCH
+  environment:
+    name: reqq-toolkit-update
+    action: prepare
+  resource_group: reqq-toolkit-update
+  allow_failure:
+    exit_codes: [75]
+  variables:
+    GIT_DEPTH: "0"
+  script:
+    # A `pip.py` in the root of the project must not run in place of pip (Python 3.11 or later).
+    - PYTHONSAFEPATH=1 python3 -m pip install -r .reqq/validator/requirements.txt
+    - *fresh
+    - |
+      out=$(mktemp -d)
+      rc=0
+      python3 .reqq/validator/reqq_validate.py check --format json > "$out/check.json" || rc=$?
+      cat "$out/check.json"
+      branch=$(python3 .reqq/validator/reqq_toolkit_gitlab.py branch "$out/check.json" --check-exit "$rc")
+      [ -n "$branch" ] || exit 0
+      if [ "$branch" = "$CI_COMMIT_BRANCH" ]; then
+        echo "$branch is the schedule's target branch — target another branch"
+        exit 1
+      fi
+      version=${branch#toolkit-update/}
+      url=$(git remote get-url origin | sed -E 's#^([a-z+]+://)[^/@]*@#\1#')
+      case "$url" in
+        http://*) echo "refusing to send TOOLKIT_UPDATE_TOKEN over http:// — give the runner an https:// clone_url"; exit 1 ;;
+      esac
+      bot=reqq-toolkit-update
+      # The tip seen now is the push's lease: a human commit pushed meanwhile fails the push
+      # instead of being overwritten. A commit already there that a human wrote or amended (the
+      # author or the committer is not the bot) leaves the branch alone.
+      lease=$(git ls-remote --heads origin "refs/heads/$branch" | cut -f1)
+      if [ -n "$lease" ]; then
+        git fetch -q origin "refs/heads/$branch"
+        if [ "$(git rev-list --count FETCH_HEAD --not HEAD)" = 0 ]; then
+          echo "$branch holds no commit of its own, so the bot did not make it — skipping"
+          exit 0
+        fi
+        others=$(git log --format='%an%n%cn' FETCH_HEAD --not HEAD | awk -v bot="$bot" '$0 != bot' | sort -u | paste -sd, -)
+        if [ -n "$others" ]; then
+          echo "$branch has commits from $others — a human is already on it, skipping"
+          exit 0
+        fi
+      fi
+      git checkout -q -B "$branch"
+      # A pristine copy of the validator opens the merge request: the upgrade may leave conflict
+      # markers in the validator files of the working tree.
+      mkdir "$out/validator"
+      cp .reqq/validator/reqq_*.py "$out/validator/"
+      rc=0
+      python3 .reqq/validator/reqq_validate.py upgrade --version "$version" --format json > "$out/upgrade.json" || rc=$?
+      cat "$out/upgrade.json"
+      if [ "$rc" != 0 ] && [ "$rc" != 2 ]; then echo "upgrade exited $rc"; exit 1; fi
+      # `git add -A` skips what .gitignore matches: a toolkit file there would be missing from the
+      # merge request. The lock names the toolkit files; the upgrade report adds the ones a
+      # partial upgrade installed without writing the lock. A file the release no longer ships and
+      # the adopter keeps (REMOVE_KEPT, LOCAL_ONLY) counts only when the lock names it: `check`
+      # would report it as removed in every clone. `-I` keeps the project's modules out.
+      ignored=$(git ls-files -z --others --ignored --exclude-standard | python3 -I -c '
+      import json, sys
+      lock, report = (json.load(open(path)) for path in (".reqq/toolkit.lock", sys.argv[1]))
+      shipped = (f["path"] for f in report["files"] if f["action"] not in ("REMOVE_KEPT", "LOCAL_ONLY"))
+      toolkit = {".reqq/toolkit.lock", *lock.get("files", {}), *shipped}
+      print(*sorted(toolkit & set(sys.stdin.read().split("\0"))), sep="\n")
+      ' "$out/upgrade.json")
+      if [ -n "$ignored" ]; then
+        echo ".gitignore excludes toolkit files; stop ignoring them and re-run:"
+        echo "$ignored"
+        exit 1
+      fi
+      if [ -z "$(git status --porcelain)" ]; then
+        if [ "$rc" = 2 ]; then
+          echo "upgrade needs a human and changed no file — resolve what it reports above"
+          exit 1
+        fi
+        echo "upgrade produced no working-tree changes — nothing to push"
+        exit 0
+      fi
+      git add -A
+      git -c user.name="$bot" -c user.email="$bot@localhost" commit -q -m "chore(toolkit): upgrade to v$version"
+      # The token goes into the push's environment as a header, never on a command line or into
+      # the URL, where the process list or an error message would show it. Shell tracing
+      # (CI_DEBUG_TRACE) stays off while the header exists: GitLab masks the token, not its base64.
+      # A branch on the same base whose tree differs only in the top-level installed_at of
+      # toolkit.lock already holds this upgrade: a push would rerun merge request CI and may clear
+      # approvals. The lock is JSON with two-space indentation, so a top-level key starts its line
+      # with exactly two spaces.
+      same=no
+      lock=.reqq/toolkit.lock
+      if [ -n "$lease" ] && [ "$(git rev-parse FETCH_HEAD^)" = "$(git rev-parse HEAD^)" ] &&
+         git diff --quiet FETCH_HEAD HEAD -- ":(exclude)$lock"; then
+        git show "FETCH_HEAD:$lock" | grep -v '^  "installed_at": ' > "$out/lock.old" || true
+        git show "HEAD:$lock" | grep -v '^  "installed_at": ' > "$out/lock.new" || true
+        if cmp -s "$out/lock.old" "$out/lock.new"; then same=yes; fi
+      fi
+      if [ "$same" = yes ]; then
+        # No push, so no lease: re-read the branch before touching its merge request.
+        if [ "$(git ls-remote --heads origin "refs/heads/$branch" | cut -f1)" != "$lease" ]; then
+          echo "$branch moved while the upgrade ran — leaving it and its merge request alone"
+          exit 0
+        fi
+        echo "$branch already holds this upgrade — nothing to push"
+      else
+        (
+          { set +x; } 2>/dev/null
+          auth=$(printf 'oauth2:%s' "$TOOLKIT_UPDATE_TOKEN" | base64 | tr -d '\n')
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $auth" \
+            git push -q --force-with-lease="refs/heads/$branch:$lease" "$url" "HEAD:refs/heads/$branch"
+        )
+      fi
+      python3 "$out/validator/reqq_toolkit_gitlab.py" mr "$out/upgrade.json" --branch "$branch" --base "$CI_COMMIT_BRANCH"

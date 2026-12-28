@@ -331,7 +331,7 @@ def _rec(f: Path, severity: str, kind: str, ptr: str, message: str, hint: str,
     rec = {
         "file":     _file_ref(f),
         "severity": severity,   # error | warning
-        "kind":     kind,       # schema | schema.contract | frontmatter | traceability | io | graph.<rule> | layout.<rule> | openapi.<rule> | links.broken | owners.<rule>
+        "kind":     kind,       # schema | schema.contract | frontmatter | traceability | io | graph.<rule> | layout.<rule> | openapi.<rule> | links.broken | owners.<rule> | toolkit.not-adopted
         "ptr":      ptr,        # JSON pointer-ish path
         "message":  message,
         "hint":     hint,

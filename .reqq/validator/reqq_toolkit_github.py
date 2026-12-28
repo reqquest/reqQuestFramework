@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """GitHub access for the toolkit: releases, assets, checksums, payload extraction."""
-import hashlib, io, json, os, socket, tarfile
+import hashlib, http.client, io, json, os, socket, tarfile
 import urllib.error, urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
@@ -19,6 +19,7 @@ def _parse_github_repo(source_url: str) -> Tuple[str, str]:
     raise T.ToolkitError(f"Invalid GitHub URL: {source_url}", code="INVALID_SOURCE_URL")
 
 
+GITHUB_API_BASE = "https://api.github.com"
 GITHUB_API_TIMEOUT = 10  # seconds; `ci-notify` runs on every push — never hang a runner
 
 
@@ -32,17 +33,23 @@ GITHUB_RELEASES_PER_PAGE = 100   # API maximum
 GITHUB_RELEASES_MAX_PAGES = 5    # 500 releases is plenty; keeps the CI step bounded
 
 
+def _request(url: str, accept: str) -> urllib.request.Request:
+    """A GET request; GITHUB_TOKEN from env, if set, goes with the first request only, never
+    with a redirect (an unredirected header: urllib copies only the others)."""
+    req = urllib.request.Request(url, headers={"Accept": accept})
+    if token := os.environ.get("GITHUB_TOKEN", "").strip():  # a secret pasted with Enter
+        req.add_unredirected_header("Authorization", f"Bearer {token}")
+    return req
+
+
 def _github_api_get(endpoint: str) -> Any:
-    """Fetch JSON from GitHub API. Supports optional GITHUB_TOKEN from env.
+    """Fetch JSON from GitHub API; GITHUB_TOKEN as in `_request`.
 
     Returns whatever the endpoint yields — a dict for /releases/latest, a list for /releases.
     """
-    url = f"https://api.github.com{endpoint}"
-    headers = {"Accept": "application/vnd.github+json"}
-    if token := os.environ.get("GITHUB_TOKEN"):
-        headers["Authorization"] = f"Bearer {token}"
+    url = f"{GITHUB_API_BASE}{endpoint}"
     try:
-        req = urllib.request.Request(url, headers=headers)
+        req = _request(url, "application/vnd.github+json")
         with urllib.request.urlopen(req, timeout=GITHUB_API_TIMEOUT) as resp:
             return json.loads(resp.read())
     except urllib.error.HTTPError as e:
@@ -61,6 +68,8 @@ def _github_api_get(endpoint: str) -> Any:
         raise T.ToolkitError(f"Network error: {e.reason}", code="NETWORK_ERROR")
     except json.JSONDecodeError as e:
         raise T.ToolkitError(f"Malformed GitHub API response: {e}", code="GITHUB_API_MALFORMED")
+    except (ValueError, http.client.InvalidURL) as e:  # JSONDecodeError (a ValueError) is caught above
+        raise T.ToolkitError(f"GitHub API answer not usable: {e}", code="GITHUB_API_ERROR")
 
 
 def _iter_releases(owner: str, repo: str):
@@ -124,14 +133,11 @@ def _http_get_bytes(url: str) -> bytes:
     """GET raw bytes from an arbitrary URL — used to download a release asset.
 
     Separate from `_github_api_get`: asset downloads come from a different host (the
-    release CDN, after a redirect) and are not JSON. `GITHUB_TOKEN` is forwarded for
-    private repos.
+    release CDN, after a redirect) and are not JSON. `GITHUB_TOKEN`, if set, goes to the
+    first host only (a private repo needs it there); the CDN redirect is followed without it.
     """
-    headers = {"Accept": "application/octet-stream"}
-    if token := os.environ.get("GITHUB_TOKEN"):
-        headers["Authorization"] = f"Bearer {token}"
     try:
-        req = urllib.request.Request(url, headers=headers)
+        req = _request(url, "application/octet-stream")
         with urllib.request.urlopen(req, timeout=GITHUB_DOWNLOAD_TIMEOUT) as resp:
             return resp.read()
     except urllib.error.HTTPError as e:
@@ -141,6 +147,8 @@ def _http_get_bytes(url: str) -> bytes:
                                 code="DOWNLOAD_TIMEOUT")
     except urllib.error.URLError as e:
         raise T.ToolkitError(f"Network error downloading {url}: {e.reason}", code="NETWORK_ERROR")
+    except (ValueError, http.client.InvalidURL) as e:  # e.g. a malformed redirect Location
+        raise T.ToolkitError(f"Download failed — {e}: {url}", code="DOWNLOAD_FAILED")
 
 
 def _fetch_release_by_tag(source: str, tag: str) -> Dict[str, Any]:
@@ -259,6 +267,9 @@ def _download_toolkit_payload(source: str, tag: str, dest: Path) -> Path:
     Verification is mandatory: the SHA256 of the asset must match its entry in the
     release body's `SHA256SUMS` block. A missing or mismatched sum aborts the upgrade
     rather than merging from an unverifiable payload. Returns the payload root.
+    With GITHUB_TOKEN the asset comes from its API address (`url`): the
+    `browser_download_url` of a private repository answers 404 to a token. Without one
+    the browser address keeps the download off the API rate limit.
     """
     version = T._normalize_version(tag)
     asset_name = T.TOOLKIT_ASSET_TEMPLATE.format(version=version)
@@ -267,7 +278,8 @@ def _download_toolkit_payload(source: str, tag: str, dest: Path) -> Path:
     asset_url = None
     for asset in rel.get("assets") or []:
         if asset.get("name") == asset_name:
-            asset_url = asset.get("browser_download_url")
+            asset_url = asset.get("url" if os.environ.get("GITHUB_TOKEN", "").strip()
+                                  else "browser_download_url")
             break
     if not asset_url:
         present = [a.get("name") for a in rel.get("assets") or []]

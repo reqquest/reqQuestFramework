@@ -76,9 +76,10 @@ link_check_paths:
 # `undetected`: a warning, never a failure. Levels add up:
 #   off      - a recorded decision not to use it; needs decided and decided_by
 #   catalog  - roles.yaml is valid, every `owner` is a role key, stakeholders.md assigns every role
-#   generate - plus the block at the end of .github/CODEOWNERS (GitHub only)
+#   generate - plus the block at the end of .github/CODEOWNERS (GitLab: the root CODEOWNERS)
 #   enforce  - plus rule V6 in CI (`reqq_validate.py --check owners-host`): the branch requires review from code
-#              owners and every handle has write access; GitHub only
+#              owners and every handle can approve (GitHub: write; GitLab: Developer, Premium or Ultimate,
+#              the masked CI/CD variable OWNERS_VERIFY_TOKEN)
 #
 # ownership:
 #   mode: catalog
@@ -97,14 +98,15 @@ toolkit:
   # stable | next
   update_channel: stable
   # off (no CI operation at all) | notify (opens/updates/closes a tracking issue) |
-  # pr (opens/updates an upgrade PR). Acted on by the
-  # scheduled requirements-toolkit-update.yml workflow; `check --ci`'s exit code never
-  # depends on this. Deprecated aliases still work with a one-time warning:
-  # manual -> off, ci-notify -> notify, ci-pr -> pr.
+  # pr (opens/updates an upgrade PR or merge request). Acted on by the scheduled
+  # .github/workflows/requirements-toolkit-update.yml on github and by
+  # .gitlab/ci/requirements-toolkit-update.yml on gitlab, each only when `host` names its
+  # platform; `check --ci`'s exit code never depends on this. Deprecated aliases still work
+  # with a one-time warning: manual -> off, ci-notify -> notify, ci-pr -> pr.
   update_check: notify
-  # github | gitlab — which host this repo is on. Declared explicitly, not guessed, so a
-  # future GitLab adapter won't force a config migration.
-  # reqq_owners.py reads it for the handle format (rule V4) and writes .github/CODEOWNERS
-  # for github only. requirements-toolkit-update.yml is a GitHub Actions workflow that opens
-  # GitHub issues/PRs via `gh`, so it runs on github only.
+  # github | gitlab — which host this repo is on. Declared explicitly, not guessed.
+  # reqq_owners.py reads it for the handle format (rule V4) and the CODEOWNERS block
+  # (.github/CODEOWNERS, on gitlab the root CODEOWNERS) and the host that rule V6 asks at enforce.
+  # The toolkit update acts on its own host only: the GitHub workflow opens issues/PRs via `gh`,
+  # the GitLab template through the GitLab API.
   host: github

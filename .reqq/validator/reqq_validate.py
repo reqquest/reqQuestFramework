@@ -4,7 +4,8 @@
 
 One run, one report: runs the checks of `CHECKS` (all but `owners-host` by default; `--check NAME`,
 repeatable, runs only the named ones) and dispatches the toolkit subcommands `adopt`, `check` and
-`upgrade`. Exit codes: 0 = OK, 2 = validation errors, 3 = configuration error."""
+`upgrade`. Exit codes: 0 = OK, 2 = validation errors, 3 = configuration error, and with
+`--exit-on-warnings` 4 = warnings and no errors."""
 import argparse, json, os, sys
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
@@ -39,30 +40,32 @@ FILE_CHECKS = ("frontmatter", "schema", "graph", "layout", "openapi")  # the che
 DEFAULT_CHECKS = tuple(name for name in CHECKS if name != "owners-host")
 
 
-def enforce_min_toolkit_version() -> None:
+def enforce_min_toolkit_version() -> List[Dict[str, Any]]:
     """REQQF-ADR-TOOLKIT-100 D7: fail with exit 3 when the adopted toolkit is older than the schema
     requires.
 
     The bound is an optional `min_toolkit_version` key at the root of
     `.reqq/schema/requirement.schema.json` (unknown keywords are ignored by JSON Schema
     validators, so this is inert for them). Absent key → no constraint. A repository that has
-    not adopted yet gets a warning, not a failure — the bound only binds once a lock exists.
+    not adopted yet gets a warning record of the report, not a failure — the bound only binds
+    once a lock exists.
     """
     schema_path = C.ROOT / ".reqq" / "schema" / "requirement.schema.json"
     if not schema_path.exists():
-        return
+        return []
     try:
         schema = json.loads(schema_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return  # schema problems are already reported by the validation path
+        return []  # schema problems are already reported by the validation path
     required = schema.get("min_toolkit_version") if isinstance(schema, dict) else None
     if not required:
-        return
+        return []
 
     if not T.TOOLKIT_LOCK.exists():
-        print(f"⚠ schema requires toolkit >= v{C.printable(required)} but this repo has no "
-              f"{T.TOOLKIT_LOCK.relative_to(C.ROOT)} — run `adopt`", file=sys.stderr)
-        return
+        lock = T.TOOLKIT_LOCK.relative_to(C.ROOT)
+        return [C._rec(T.TOOLKIT_LOCK, "warning", "toolkit.not-adopted", "$",
+                       f"schema requires toolkit >= v{required} but this repo has no {lock}",
+                       "Run `python3 .reqq/validator/reqq_validate.py adopt`.")]
     try:
         lock = json.loads(T.TOOLKIT_LOCK.read_text(encoding="utf-8"))
         current = lock.get("toolkit_version")
@@ -73,6 +76,7 @@ def enforce_min_toolkit_version() -> None:
         C._die(3, f"Failed to read {T.TOOLKIT_LOCK.relative_to(C.ROOT)}: {e}")
     except T.ToolkitError as e:
         C._die(3, str(e))
+    return []
 
 
 def print_results(results: List[Dict[str, Any]], scanned: int, excluded: List[str],
@@ -222,11 +226,14 @@ def main() -> int:
     ap.add_argument("--check", action="append", metavar="NAME",
                     help="Run only this check; repeatable. One of: " + ", ".join(CHECKS) + ". Default: "
                          "all but owners-host; with explicit files: " + ", ".join(FILE_CHECKS) + ".")
+    ap.add_argument("--exit-on-warnings", action="store_true",
+                    help="Exit with code 4 when the run has warnings and no errors (GitLab CI allows "
+                         "that code to fail, so the merge request shows the warnings).")
     ap.add_argument("files", nargs="*", help="Explicit Markdown file paths to validate.")
     args = ap.parse_args()
     names = selected_checks(args)
 
-    enforce_min_toolkit_version()
+    version = enforce_min_toolkit_version()
 
     cfg = C.load_config()
     CF.check_language(cfg)
@@ -237,7 +244,7 @@ def main() -> int:
     ex_globs: List[str] = cfg.get("exclude_globs", []) or []
 
     files, excluded, skipped = file_scope(args, ex_globs, names)
-    results = skipped + run_checks(names, C.RunContext(cfg, files, load_docs(files, ex_globs)))
+    results = version + skipped + run_checks(names, C.RunContext(cfg, files, load_docs(files, ex_globs)))
 
     errors = [r for r in results if r["severity"] == "error"]
     warnings = [r for r in results if r["severity"] != "error"]
@@ -257,7 +264,9 @@ def main() -> int:
         if "owners-host" in names:
             print(OW.host_scope(cfg))
 
-    return 0 if not errors else 2
+    if errors:
+        return 2
+    return 4 if warnings and args.exit_on_warnings else 0
 
 
 if __name__ == "__main__":
