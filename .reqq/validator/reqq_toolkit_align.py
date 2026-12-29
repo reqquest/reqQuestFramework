@@ -102,10 +102,8 @@ def _compute_align_plan(payload_root: Path, working_root: Path, keep: set,
       KEEP       - shipped by the release, differs locally, in `keep` — local file untouched,
                    also when reached through a symlink.
                    Carries `new` (the release's copy) too: the caller records ITS hash, not
-                   the kept local content's, as this path's lock baseline — otherwise the
-                   very next `upgrade` would see the kept content as "unchanged since lock"
-                   and REPLACE it before ever consulting local_overrides (reqQuestFramework#5
-                   review).
+                   the kept local content's, as this path's lock baseline — otherwise
+                   `check` would not list the file as changed (reqQuestFramework#5 review).
       LOCAL_ONLY - previously recorded in `ever_shipped` (a past release of this toolkit
                    managed it in this repo) but the current release no longer ships it;
                    reported only, never deleted. A path that merely matches the boundary

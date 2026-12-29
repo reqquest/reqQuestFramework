@@ -8,23 +8,12 @@ import reqq_toolkit_core as T  # noqa: E402
 import reqq_toolkit_align as AL  # noqa: E402
 
 
-def _is_unchanged(work_file: Path, base_file: Path, expected_hash: Optional[str]) -> bool:
-    """Is the working copy still the pristine vA file?
-
-    Prefers the hash recorded in toolkit.lock. When the lock has no entry (boundary widened
-    since adopt, or a hand-edited lock) it falls back to comparing against the vA payload,
-    rather than assuming the file was modified.
-    """
-    if expected_hash:
-        return T._sha256_file(work_file) == expected_hash
-    if base_file.exists():
-        return T._same_content(work_file, base_file)
-    return False
-
-
 def _compute_upgrade_plan(lock: Dict[str, Any], base_dir: Path, new_dir: Path, working_root: Path) -> List[Dict[str, Any]]:
     """
     Compute upgrade plan per REQQF-ADR-TOOLKIT-100 D6 (states 1–6 per file).
+
+    "Changed locally" means different from the file of vA. The hash in toolkit.lock does not
+    decide: after a plain `adopt` it is the hash of the adopter's own content (REQQF#273).
 
     Returns list of FileAction dicts: {path, action, base, local, new}
     - REPLACE: unchanged locally → replace with the new version
@@ -47,7 +36,6 @@ def _compute_upgrade_plan(lock: Dict[str, Any], base_dir: Path, new_dir: Path, w
     - REGENERATE: toolkit.lock (handled separately)
     """
     plan: List[Dict[str, Any]] = []
-    lock_files = {Path(p): h for p, h in lock.get("files", {}).items()}
     local_overrides = set(Path(p) for p in lock.get("local_overrides", []))
     # Seed files ship in the payload for a fresh install, but belong to the adopter from
     # then on (REQQF#77) — never add, replace or remove them. vA may predate the `seed` key,
@@ -117,9 +105,7 @@ def _compute_upgrade_plan(lock: Dict[str, Any], base_dir: Path, new_dir: Path, w
                 plan.append({"path": str(rel_path), "action": "ADD", "new": str(new_file),
                              "restored": False})
             elif not T._same_content(work_file, new_file):
-                # Recording the local hash as canonical (what the lock regeneration would do
-                # on its own) would make the next upgrade read the file as untouched and
-                # silently REPLACE it — the adopter's edits would last exactly one upgrade.
+                # The adopter's edits must not be lost: keep them and declare the override.
                 plan.append({"path": str(rel_path), "action": "KEEP_SEED", "new": str(new_file)})
             continue
 
@@ -135,7 +121,7 @@ def _compute_upgrade_plan(lock: Dict[str, Any], base_dir: Path, new_dir: Path, w
         if not in_new:
             if not in_work:
                 continue  # already absent locally; nothing to do
-            if _is_unchanged(work_file, base_file, lock_files.get(rel_path)):
+            if T._same_content(work_file, base_file):
                 plan.append({"path": str(rel_path), "action": "REMOVE"})
             else:
                 # Deleting a file the adopter customised is unrecoverable — keep it and
@@ -161,7 +147,7 @@ def _compute_upgrade_plan(lock: Dict[str, Any], base_dir: Path, new_dir: Path, w
         # --- States 1–3: file present in vA, vB and locally
         if T._same_content(work_file, new_file):
             continue  # already at vB, e.g. a retry after a blocked lock; nothing to reconcile
-        if _is_unchanged(work_file, base_file, lock_files.get(rel_path)):
+        if T._same_content(work_file, base_file):
             # State 1: untouched locally → replace
             plan.append({"path": str(rel_path), "action": "REPLACE", "new": str(new_file)})
         elif rel_path in local_overrides:

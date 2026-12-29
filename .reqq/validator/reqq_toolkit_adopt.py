@@ -73,8 +73,7 @@ def cmd_adopt(args) -> int:
     # Hashes of the RELEASE's copy of each kept path, captured while the payload still
     # exists (a downloaded payload lives in a TemporaryDirectory cleaned up before the lock
     # is written). Recorded in the lock instead of the kept local content's own hash — see
-    # `_compute_align_plan`'s KEEP docstring for why using the local hash would let the very
-    # next upgrade silently clobber the customization (reqQuestFramework#5 review).
+    # `_compute_align_plan`'s KEEP docstring (reqQuestFramework#5 review).
     keep_release_hashes: Dict[str, str] = {}
     symlinked_hashes: Dict[str, str] = {}
     align_plan: Optional[List[Dict[str, Any]]] = None

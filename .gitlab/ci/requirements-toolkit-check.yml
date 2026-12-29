@@ -27,5 +27,6 @@ requirements-toolkit-check:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule" && $CI_PIPELINE_SCHEDULE_DESCRIPTION == "reqq toolkit check"
   script:
-    - python3 -m pip install -r .reqq/validator/requirements.txt
+    # A `pip.py` in the root of the project must not run in place of pip (Python 3.11 or later).
+    - PYTHONSAFEPATH=1 python3 -m pip install -r .reqq/validator/requirements.txt
     - python3 .reqq/validator/reqq_validate.py check --ci

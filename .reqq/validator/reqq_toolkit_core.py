@@ -59,10 +59,8 @@ went through clean.
 The lock records a kept path's hash from the RELEASE's copy, not the kept local content's
 own hash (reqQuestFramework#5 review) — so `check`/`check --ci` correctly report that path
 as drifted immediately after `align`, exactly as they would for any other file whose
-content differs from what `toolkit.lock` expects. This is intentional, not a defect: it is
-the same "declared but currently diverging" signal `local_overrides` already carries for a
-normal `adopt --local-override`, and it is what lets `upgrade` recognise the path needs a
-3-way merge (state 2) on the very next run instead of silently replacing it.
+content differs from what `toolkit.lock` expects. This is intentional, not a defect: the
+path is declared in `local_overrides`, and the next `upgrade` does a 3-way merge (state 2).
 
 Exit codes:
   0 = OK (no errors); toolkit: operation succeeded, no local drift. An available update is
@@ -163,9 +161,8 @@ instead of the normal upgrade shape, tagged `"mode": "full_alignment_fallback"` 
     "changelog_delta": null
   }
 A KEEP entry's lock baseline is the RELEASE's hash of that path, not the kept local content's
-own hash — same reasoning as `adopt --align`'s KEEP (module docstring above): otherwise the
-very next `upgrade` would read it as unchanged and REPLACE it before ever consulting
-`local_overrides`. `lock_written: false` means a COLLISION was reported (`summary.collisions >
+own hash — same reasoning as `adopt --align`'s KEEP (module docstring above): otherwise
+`check` would not list it as changed. `lock_written: false` means a COLLISION was reported (`summary.collisions >
 0`) — same protection as `adopt --align`: the target boundary is not fully realized on disk,
 so the existing `toolkit.lock` is left completely untouched rather than falsely advancing to a
 version that isn't fully installed; re-run `upgrade` after resolving the collision by hand.

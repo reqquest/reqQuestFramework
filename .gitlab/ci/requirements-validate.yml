@@ -49,7 +49,8 @@ requirements-validate:
         git -c user.name=reqq-ci -c user.email=reqq-ci@localhost merge --no-edit "$source"
         export REQQ_MERGE_RESULT=true
       fi
-    - python3 -m pip install -r .reqq/validator/requirements.txt
+    # A `pip.py` in the root of the project must not run in place of pip (Python 3.11 or later).
+    - PYTHONSAFEPATH=1 python3 -m pip install -r .reqq/validator/requirements.txt
     - python3 .reqq/validator/reqq_validate.py --all
 
 requirements-owners-host:
@@ -72,5 +73,6 @@ requirements-owners-host:
     # Rule V6 runs at ownership.mode enforce only; below it no request is made and no token is
     # needed. OWNERS_VERIFY_TOKEN comes from the project's CI/CD variables.
     - *merge-target
-    - python3 -m pip install -r .reqq/validator/requirements.txt
+    # A `pip.py` in the root of the project must not run in place of pip (Python 3.11 or later).
+    - PYTHONSAFEPATH=1 python3 -m pip install -r .reqq/validator/requirements.txt
     - python3 .reqq/validator/reqq_validate.py --check owners-host --exit-on-warnings

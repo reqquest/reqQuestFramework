@@ -132,10 +132,9 @@ def _regenerate_lock_after_upgrade(old_lock: Dict[str, Any], version: str,
 
     `override_hashes` (reqQuestFramework#7 review, REQQF#79): release hashes to record instead
     of hashing the working tree, for paths whose local content was kept or merged — the
-    fallback's KEEP, and the normal path's MERGE, ADD_COLLISION, KEEP_SEED and KEEP. Recording
-    the kept local content's OWN hash would make it read as "unchanged since lock" on the very
-    next upgrade and get silently REPLACEd before `local_overrides` is ever consulted — the
-    same class of bug `adopt --align`'s KEEP handling already guards against.
+    fallback's KEEP, and the normal path's MERGE, ADD_COLLISION, KEEP_SEED and KEEP. With the
+    kept local content's OWN hash `check` would not list the file as changed, as with
+    `adopt --align`'s KEEP.
 
     `globs` (reqQuestFramework#8 review): the boundary (include, exclude) to hash against,
     already derived from the TARGET release's own `toolkit-manifest.json` by the
@@ -346,9 +345,7 @@ def cmd_upgrade(args) -> int:
                 result = AL._apply_align_plan(plan, C.ROOT, dry_run=parsed.dry_run)
                 # Same fix as `adopt --align`'s KEEP handling (reqQuestFramework#5 review):
                 # record the RELEASE's hash for a kept path, not the (untouched-by-definition)
-                # local content's own hash — otherwise the very next upgrade reads it as
-                # "unchanged since lock" and REPLACEs it before local_overrides is ever
-                # consulted, silently discarding the customization one run later.
+                # local content's own hash — otherwise `check` would not list it as changed.
                 keep_release_hashes = {a["path"]: T._sha256_file(Path(a["new"]))
                                         for a in plan if a["action"] == "KEEP"}
                 new_overrides = [a["path"] for a in plan
@@ -363,8 +360,8 @@ def cmd_upgrade(args) -> int:
                     a["path"] == T.TOOLKIT_MANIFEST_REL and a.get("conflict")
                     for a in plan) else None
                 # Local content kept or merged gets the release hash, and is (or becomes) an
-                # override (REQQF#77, REQQF#79): the next upgrade 3-way merges it instead of
-                # reading it as untouched and replacing it.
+                # override (REQQF#77, REQQF#79): `check` lists it as changed and the next
+                # upgrade 3-way merges it.
                 keep_release_hashes = {Path(a["path"]).as_posix(): T._sha256_file(Path(a["new"]))
                                        for a in plan
                                        if a["action"] in ("KEEP_SEED", "ADD_COLLISION", "MERGE", "KEEP")}

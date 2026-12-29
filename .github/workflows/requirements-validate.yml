@@ -27,7 +27,8 @@ jobs:
           python-version: "3.x"
 
       - name: Install validator dependencies
-        run: python -m pip install -r .reqq/validator/requirements.txt
+        # A `pip.py` in the root of the project must not run in place of pip (Python 3.11 or later).
+        run: PYTHONSAFEPATH=1 python -m pip install -r .reqq/validator/requirements.txt
 
       - name: Validate requirements
         run: python3 .reqq/validator/reqq_validate.py --all

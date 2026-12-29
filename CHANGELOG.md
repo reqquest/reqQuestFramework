@@ -9,6 +9,60 @@ Toolkit releases are tagged `toolkit-vX.Y.Z`. The tarball boundary is defined by
 [`toolkit-manifest.json`](https://github.com/reqquest/reqQuestFramework/blob/main/toolkit-manifest.json).
 The upgrade notes of a release, such as the migration steps of a MAJOR version, are part of its section.
 
+## [toolkit-v2.1.1]
+
+Two fixes: `upgrade` no longer replaces or removes your own changes without a warning, and the
+CI jobs no longer pick up a `pip.py` from the root of your project.
+
+### Before you upgrade to 2.1.1
+
+The upgrade is run by the version already in your repository, so the upgrade **to** 2.1.1 still
+has the first of these problems. It concerns you when one of these is true:
+
+- a toolkit file already had your own changes at the time you ran `adopt` without `--align`;
+- an upgrade run by a version before 2.0.0, the upgrade to 2.0.0 included, merged a changed file
+  or kept your file on a collision.
+
+If that may be so, first commit your changes, and copy aside any changed toolkit file that Git
+ignores: the upgrade keeps no copy of the text it replaces. Then do one of these:
+
+- **Upgrade as usual and read the diff** before you commit it or merge the pull request. Restore
+  your text wherever the upgrade removed it, and list each such file in `local_overrides` in
+  `.reqq/toolkit.lock`: otherwise `check` reports it as drift and the next upgrade replaces it.
+- **Run the upgrade with the new version.** Download `raac-toolkit-2.1.1.tar.gz` from the GitHub
+  release `toolkit-v2.1.1`, compare its SHA-256 with the `SHA256SUMS` block on the release page,
+  unpack it outside your repository and run in the root of your repository, in a virtual
+  environment:
+
+  ```bash
+  pip install -r /path/to/raac-toolkit-2.1.1/.reqq/validator/requirements.txt
+  python3 /path/to/raac-toolkit-2.1.1/.reqq/validator/reqq_validate.py upgrade --version 2.1.1
+  ```
+
+  A changed file listed in `local_overrides` is merged. Any other changed file is replaced, and
+  the output names it. Add `--dry-run` to see the plan first.
+
+The toolkit update jobs (`toolkit.update_check: pr`) also run the version in your repository:
+read the diff of their pull request or merge request. On GitHub this release changes
+`.github/workflows/requirements-*.yml`, which the default `GITHUB_TOKEN` cannot push, so the job
+needs the secret `TOOLKIT_UPDATE_TOKEN`: a fine-grained PAT with contents, pull-requests and
+workflows write.
+
+### Fixes
+
+- **`upgrade` compares your files with the installed release**, not with the hashes in
+  `.reqq/toolkit.lock`. `adopt` without `--align` and upgrades run by a version before 2.0.0
+  recorded your changed files there, so these files looked untouched, even when they were listed
+  in `local_overrides`. Now a listed file is merged, any other changed file is replaced with a
+  warning, and a changed file that the new release no longer has is kept.
+- **More runs can end with exit code `2`**, because more changes are reported. A toolkit file
+  whose line endings the checkout converted to CRLF counts as changed.
+- **The validation and toolkit check jobs no longer pick up a `pip.py` from the root of your
+  project** in place of `pip`, on GitHub and on GitLab; the toolkit update jobs already did not.
+  All these jobs need Python 3.11 or later for that: with Python 3.10 such a `pip.py` still runs.
+  That concerns a GitLab runner with the shell executor, which uses the Python of its host; update
+  it there.
+
 ## [toolkit-v2.1.0]
 
 GitLab support: ownership governance at the `generate` and `enforce` levels, and GitLab CI
